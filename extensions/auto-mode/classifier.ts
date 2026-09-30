@@ -22,6 +22,7 @@ import {
   waitForClassifierRetry,
 } from "./retry.ts";
 import { buildClassifierTranscript } from "./transcript.ts";
+import { createTransportProbe } from "./transport.ts";
 import type {
   ClassificationDecision,
   ClassifyAction,
@@ -129,6 +130,8 @@ export type ClassifierCompletionFn = (
     reasoning?: Exclude<EffectiveClassifierReasoningLevel, "off">;
     sessionId?: string;
     cacheRetention?: "none" | "short" | "long";
+    /** Transport probe's fetch (see transport.ts); absent for APIs that reject one. */
+    fetch?: typeof globalThis.fetch;
   },
 ) => Promise<AssistantMessage>;
 
@@ -592,6 +595,22 @@ type TransientErrorOutcome =
   | { action: "fail"; decision: ClassificationDecision };
 
 /**
+ * Suffix for a transient fail-closed reason. The SDK message alone ("Connection
+ * error.") hides which model and which network hop failed, so a user seeing the
+ * block cannot tell a proxy outage from a provider outage.
+ */
+function transientFailureContext(
+  classifierModel: string,
+  attempts: number,
+  transport: string | undefined,
+): string {
+  const tried = `${attempts} attempt${attempts === 1 ? "" : "s"}`;
+  return ` [classifier ${classifierModel}; ${tried}${
+    transport === undefined ? "" : `; last: ${transport}`
+  }]`;
+}
+
+/**
  * Apply the blacklist-inverted transient retry policy to one failed attempt:
  * record it, then either wait out the exponential backoff and ask the caller
  * to retry, or fail closed when the error is deterministic, the budget is
@@ -606,6 +625,8 @@ async function handleTransientError(
     response?: AssistantMessage;
     errorMessage: string;
     durationMs: number;
+    classifierModel: string;
+    transport?: string;
   },
   errorFailures: number,
   retry: ClassifierRetryConfig,
@@ -619,6 +640,9 @@ async function handleTransientError(
     ? classifierRetryDelayMs(errorFailures, retry.baseDelayMs)
     : undefined;
   const scheduled = delayMs === undefined ? {} : { retryDelayMs: delayMs };
+  const transport = failure.transport === undefined
+    ? {}
+    : { transport: failure.transport };
   onAttempt?.(
     failure.response === undefined
       ? {
@@ -626,6 +650,7 @@ async function handleTransientError(
         attempt,
         error: failure.thrown ?? failure.errorMessage,
         durationMs: failure.durationMs,
+        ...transport,
         ...scheduled,
       }
       : {
@@ -637,6 +662,7 @@ async function handleTransientError(
           undefined,
           false,
         ),
+        ...transport,
         ...scheduled,
       },
   );
@@ -646,7 +672,13 @@ async function handleTransientError(
       decision: {
         decision: "block",
         tier: "none",
-        reason: `${label} failed; auto mode fails closed: ${failure.errorMessage}`,
+        reason: `${label} failed; auto mode fails closed: ${failure.errorMessage}${
+          transientFailureContext(
+            failure.classifierModel,
+            errorFailures,
+            failure.transport,
+          )
+        }`,
       },
     };
   }
@@ -694,6 +726,7 @@ export async function classifyWithRetry(
   while (parseFailures < maxParseAttempts && errorFailures < retry.maxAttempts) {
     attempt += 1;
     const started = Date.now();
+    const probe = createTransportProbe(classifier.model);
     let response: AssistantMessage | undefined;
     let thrown: string | undefined;
     try {
@@ -714,6 +747,7 @@ export async function classifyWithRetry(
             : { reasoning: options.reasoningLevel }),
           sessionId: options.sessionId,
           cacheRetention: options.cacheRetention,
+          ...(probe.fetch === undefined ? {} : { fetch: probe.fetch }),
         },
       );
     } catch (error) {
@@ -728,7 +762,14 @@ export async function classifyWithRetry(
         "Classifier",
         stage,
         attempt,
-        { thrown, response, errorMessage, durationMs },
+        {
+          thrown,
+          response,
+          errorMessage,
+          durationMs,
+          classifierModel: formatModelSpec(classifier.model),
+          transport: probe.describe(),
+        },
         errorFailures,
         retry,
         signal,
@@ -788,6 +829,7 @@ export async function classifyInStages(
   ) {
     attempt += 1;
     const fastStarted = Date.now();
+    const probe = createTransportProbe(classifier.model);
     let fastResponse: AssistantMessage | undefined;
     let thrown: string | undefined;
     try {
@@ -819,6 +861,7 @@ export async function classifyInStages(
             : { timeoutMs: options.timeoutMs }),
           sessionId: options.sessionId,
           cacheRetention: "short",
+          ...(probe.fetch === undefined ? {} : { fetch: probe.fetch }),
         },
       );
     } catch (error) {
@@ -833,7 +876,14 @@ export async function classifyInStages(
         "Fast classifier",
         "fast",
         attempt,
-        { thrown, response: fastResponse, errorMessage, durationMs },
+        {
+          thrown,
+          response: fastResponse,
+          errorMessage,
+          durationMs,
+          classifierModel: formatModelSpec(classifier.model),
+          transport: probe.describe(),
+        },
         errorFailures,
         retry,
         signal,

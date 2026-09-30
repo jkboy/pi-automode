@@ -178,6 +178,8 @@ export type ClassifierIoAttempt = {
   };
   parsed?: ClassificationDecision;
   error?: string;
+  /** How far the failed request got on the wire, e.g. the undici cause the SDK dropped. */
+  transport?: string;
   durationMs: number;
   /** Backoff delay scheduled after this failed attempt, when a retry follows. */
   retryDelayMs?: number;

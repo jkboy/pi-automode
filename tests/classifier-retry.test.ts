@@ -8,6 +8,7 @@ import {
 	classifierRetryDelayMs,
 	classifyInStages,
 	classifyWithRetry,
+	describeErrorChain,
 	isNonRetryableClassifierError,
 	validateSettingsFile,
 	waitForClassifierRetry,
@@ -409,4 +410,119 @@ test("waitForClassifierRetry resolves false when the signal is already aborted",
 	controller.abort();
 	assert.equal(await waitForClassifierRetry(50, controller.signal), false);
 	assert.equal(await waitForClassifierRetry(0, undefined), true);
+});
+
+/** Swap globalThis.fetch for the duration of one test body. */
+async function withGlobalFetch<T>(fake: typeof globalThis.fetch, body: () => Promise<T>): Promise<T> {
+	const original = globalThis.fetch;
+	globalThis.fetch = fake;
+	try {
+		return await body();
+	} finally {
+		globalThis.fetch = original;
+	}
+}
+
+/** fakeComplete that sends one request through the injected fetch, then reports what the SDK would. */
+function fakeCompleteViaFetch(sdkMessage: string) {
+	const seenFetch: Array<unknown> = [];
+	const fn = async (_model: unknown, _prompt: unknown, options: { fetch?: typeof globalThis.fetch }) => {
+		seenFetch.push(options.fetch);
+		if (options.fetch) {
+			try {
+				await options.fetch("https://classifier.test/v1/chat/completions");
+			} catch {
+				// The SDK swallows the cause and reports only its own message.
+			}
+		}
+		return assistantWith("", "error", sdkMessage);
+	};
+	return { fn: fn as never, seenFetch };
+}
+
+const PROXY_REFUSED = new TypeError("fetch failed", {
+	cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7897"), { code: "ECONNREFUSED" }),
+});
+
+test("fail-closed reason names the classifier model and the transport cause the SDK dropped", async () => {
+	const { fn, seenFetch } = fakeCompleteViaFetch("Connection error.");
+	const attempts: ClassifierIoAttempt[] = [];
+	const decision = await withGlobalFetch(
+		async () => {
+			throw PROXY_REFUSED;
+		},
+		() =>
+			classifyInStages(
+				fn,
+				{ model: { provider: "OpenRouter", id: "deepseek/deepseek-v4.1-flash", api: "openai-completions" } } as never,
+				STAGE_PROMPT,
+				undefined,
+				{ sessionId: "s", retry: { maxAttempts: 2, baseDelayMs: 0 }, onAttempt: (a) => attempts.push(a) },
+			),
+	);
+
+	assert.equal(decision.decision, "block");
+	assert.match(
+		decision.reason,
+		/^Fast classifier failed; auto mode fails closed: Connection error\. \[classifier OpenRouter\/deepseek\/deepseek-v4\.1-flash; 2 attempts; last: fetch failed ← connect ECONNREFUSED 127\.0\.0\.1:7897 after \d+ ms\]$/,
+	);
+	assert.equal(typeof seenFetch[0], "function");
+	assert.match(attempts[0]?.transport ?? "", /ECONNREFUSED 127\.0\.0\.1:7897/);
+});
+
+test("APIs that reject a custom fetch get no probe and keep a model-only suffix", async () => {
+	const { fn, seenFetch } = fakeCompleteViaFetch("Connection error.");
+	const decision = await classifyInStages(
+		fn,
+		{ model: { provider: "wawazz", id: "gemini", api: "google-generative-ai" } } as never,
+		STAGE_PROMPT,
+		undefined,
+		{ sessionId: "s", retry: { maxAttempts: 1, baseDelayMs: 0 } },
+	);
+
+	assert.equal(seenFetch[0], undefined);
+	assert.match(decision.reason, /Connection error\. \[classifier wawazz\/gemini; 1 attempt\]$/);
+});
+
+test("a timeout while the request is still waiting for headers is reported as such", async () => {
+	const fn = async (_model: unknown, _prompt: unknown, options: { fetch?: typeof globalThis.fetch; signal?: AbortSignal }) =>
+		options.fetch!("https://classifier.test/v1/chat/completions", { signal: options.signal }) as never;
+	const decision = await withGlobalFetch(
+		(_input, init) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+			}),
+		() =>
+			classifyWithRetry(
+				fn as never,
+				{ model: { provider: "sssaicode", id: "deepseek-flash", api: "anthropic-messages" } } as never,
+				{ systemPrompt: "policy", messages: [] },
+				undefined,
+				{ timeoutMs: 30, retry: { maxAttempts: 1, baseDelayMs: 0 } },
+			),
+	);
+
+	assert.equal(decision.decision, "block");
+	assert.match(decision.reason, /timed out after 30 ms\. \[classifier sssaicode\/deepseek-flash; 1 attempt; last: (aborted before|no) response headers after \d+ ms\]$/);
+});
+
+test("describeErrorChain keeps codes, nested causes and Happy Eyeballs entries", () => {
+	const connectTimeout = Object.assign(
+		new Error("Connect Timeout Error (attempted address: openrouter.ai:443, timeout: 10000ms)"),
+		{ code: "UND_ERR_CONNECT_TIMEOUT" },
+	);
+	assert.equal(
+		describeErrorChain(new TypeError("fetch failed", { cause: connectTimeout })),
+		"fetch failed ← UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error (attempted address: openrouter.ai:443, timeout: 10000ms)",
+	);
+	const eyeballs = new AggregateError([
+		Object.assign(new Error("connect ETIMEDOUT 104.18.2.115:443"), { code: "ETIMEDOUT" }),
+		Object.assign(new Error("connect ENETUNREACH 2606:4700::6812:273:443"), { code: "ENETUNREACH" }),
+	]);
+	Object.assign(eyeballs, { code: "ETIMEDOUT" });
+	assert.equal(
+		describeErrorChain(new TypeError("fetch failed", { cause: eyeballs })),
+		"fetch failed ← ETIMEDOUT {connect ETIMEDOUT 104.18.2.115:443 | connect ENETUNREACH 2606:4700::6812:273:443}",
+	);
+	assert.ok(describeErrorChain(new Error("x".repeat(500))).length <= 301);
 });
