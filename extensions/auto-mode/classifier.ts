@@ -603,11 +603,14 @@ function transientFailureContext(
   classifierModel: string,
   attempts: number,
   transport: string | undefined,
+  earlier: readonly string[] = [],
 ): string {
   const tried = `${attempts} attempt${attempts === 1 ? "" : "s"}`;
+  // Earlier attempts matter: whether each retry got a fresh or a reused socket
+  // is what separates dead pooled connections from new connections being cut.
   return ` [classifier ${classifierModel}; ${tried}${
     transport === undefined ? "" : `; last: ${transport}`
-  }]`;
+  }${earlier.length === 0 ? "" : `; earlier: ${earlier.join(" | ")}`}]`;
 }
 
 /**
@@ -627,6 +630,8 @@ async function handleTransientError(
     durationMs: number;
     classifierModel: string;
     transport?: string;
+    /** Transport details of this stage's previous failed attempts, oldest first. */
+    earlierTransports?: readonly string[];
   },
   errorFailures: number,
   retry: ClassifierRetryConfig,
@@ -677,6 +682,7 @@ async function handleTransientError(
             failure.classifierModel,
             errorFailures,
             failure.transport,
+            failure.earlierTransports,
           )
         }`,
       },
@@ -723,6 +729,7 @@ export async function classifyWithRetry(
   let parseFailures = 0;
   let errorFailures = 0;
   let attempt = 0;
+  const failedTransports: string[] = [];
   while (parseFailures < maxParseAttempts && errorFailures < retry.maxAttempts) {
     attempt += 1;
     const started = Date.now();
@@ -758,6 +765,7 @@ export async function classifyWithRetry(
     const errorMessage = transientErrorMessage(thrown, response);
     if (errorMessage !== undefined) {
       errorFailures += 1;
+      const transport = probe.describe();
       const outcome = await handleTransientError(
         "Classifier",
         stage,
@@ -768,7 +776,8 @@ export async function classifyWithRetry(
           errorMessage,
           durationMs,
           classifierModel: formatModelSpec(classifier.model),
-          transport: probe.describe(),
+          transport,
+          earlierTransports: failedTransports,
         },
         errorFailures,
         retry,
@@ -776,6 +785,7 @@ export async function classifyWithRetry(
         onAttempt,
       );
       if (outcome.action === "fail") return outcome.decision;
+      if (transport !== undefined) failedTransports.push(transport);
       continue;
     }
 
@@ -820,6 +830,7 @@ export async function classifyInStages(
   let malformedFailures = 0;
   let errorFailures = 0;
   let attempt = 0;
+  const failedTransports: string[] = [];
   let enteredDetailed = false;
   let lastFastReason =
     "Fast classifier response was not 0 or 1 after trimming whitespace; auto mode fails closed.";
@@ -872,6 +883,7 @@ export async function classifyInStages(
     const errorMessage = transientErrorMessage(thrown, fastResponse);
     if (errorMessage !== undefined) {
       errorFailures += 1;
+      const transport = probe.describe();
       const outcome = await handleTransientError(
         "Fast classifier",
         "fast",
@@ -882,7 +894,8 @@ export async function classifyInStages(
           errorMessage,
           durationMs,
           classifierModel: formatModelSpec(classifier.model),
-          transport: probe.describe(),
+          transport,
+          earlierTransports: failedTransports,
         },
         errorFailures,
         retry,
@@ -890,6 +903,7 @@ export async function classifyInStages(
         options.onAttempt,
       );
       if (outcome.action === "fail") return outcome.decision;
+      if (transport !== undefined) failedTransports.push(transport);
       continue;
     }
 

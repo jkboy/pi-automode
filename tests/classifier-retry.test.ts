@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	DEFAULT_CLASSIFIER_RETRY,
@@ -8,6 +10,7 @@ import {
 	classifierRetryDelayMs,
 	classifyInStages,
 	classifyWithRetry,
+	createTransportProbe,
 	describeErrorChain,
 	isNonRetryableClassifierError,
 	validateSettingsFile,
@@ -464,7 +467,7 @@ test("fail-closed reason names the classifier model and the transport cause the 
 	assert.equal(decision.decision, "block");
 	assert.match(
 		decision.reason,
-		/^Fast classifier failed; auto mode fails closed: Connection error\. \[classifier OpenRouter\/deepseek\/deepseek-v4\.1-flash; 2 attempts; last: fetch failed ← connect ECONNREFUSED 127\.0\.0\.1:7897 after \d+ ms\]$/,
+		/^Fast classifier failed; auto mode fails closed: Connection error\. \[classifier OpenRouter\/deepseek\/deepseek-v4\.1-flash; 2 attempts; last: fetch failed ← connect ECONNREFUSED 127\.0\.0\.1:7897 after \d+ ms, no socket assigned; earlier: fetch failed ← connect ECONNREFUSED 127\.0\.0\.1:7897 after \d+ ms, no socket assigned\]$/,
 	);
 	assert.equal(typeof seenFetch[0], "function");
 	assert.match(attempts[0]?.transport ?? "", /ECONNREFUSED 127\.0\.0\.1:7897/);
@@ -503,7 +506,42 @@ test("a timeout while the request is still waiting for headers is reported as su
 	);
 
 	assert.equal(decision.decision, "block");
-	assert.match(decision.reason, /timed out after 30 ms\. \[classifier sssaicode\/deepseek-flash; 1 attempt; last: (aborted before|no) response headers after \d+ ms\]$/);
+	assert.match(decision.reason, /timed out after 30 ms\. \[classifier sssaicode\/deepseek-flash; 1 attempt; last: (aborted before|no) response headers after \d+ ms, no socket assigned\]$/);
+});
+
+test("the probe tells a fresh socket from a reused one that died while pooled", async () => {
+	// Keep-alive server that kills the connection when the second request arrives on it:
+	// the shape of a pooled socket that is already dead when the next request is written.
+	let requestsOnSocket = 0;
+	const server = createServer((req, res) => {
+		requestsOnSocket += 1;
+		if (requestsOnSocket === 2) {
+			req.socket.destroy();
+			return;
+		}
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end("{}");
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port } = server.address() as AddressInfo;
+	const url = `http://127.0.0.1:${port}/v1/messages`;
+	const model = { provider: "sssaicode", id: "deepseek-flash", api: "anthropic-messages" } as never;
+	try {
+		const first = createTransportProbe(model);
+		await (await first.fetch!(url, { method: "POST", body: "{}" })).text();
+		assert.match(first.describe() ?? "", /^response headers after \d+ ms, fresh socket 127\.0\.0\.1$/);
+		await new Promise((resolve) => setTimeout(resolve, 50)); // let the socket return to the pool
+
+		const second = createTransportProbe(model);
+		await assert.rejects(second.fetch!(url, { method: "POST", body: "{}" }));
+		assert.match(
+			second.describe() ?? "",
+			/^fetch failed ← .+ after \d+ ms, reused socket 127\.0\.0\.1 \(request #2, conn \d+\.\ds old, prev request \d+\.\ds ago\)$/,
+		);
+	} finally {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
 });
 
 test("describeErrorChain keeps codes, nested causes and Happy Eyeballs entries", () => {
