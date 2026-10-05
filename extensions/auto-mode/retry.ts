@@ -55,10 +55,23 @@ const TRANSIENT_CLASSIFIER_ERROR_OVERRIDES = new RegExp(
   "i",
 );
 
+/**
+ * Reduce an HTML error page (e.g. a Cloudflare 502 relayed inside a JSON error)
+ * to its visible text, so class names like "border-gray-400" cannot read as an
+ * HTTP 400. Messages without HTML markers are returned untouched.
+ */
+function visibleText(message: string): string {
+  if (!/<(?:!doctype|html|head|body)\b/i.test(message)) return message;
+  return message
+    .replace(/<(script|style)\b[\s\S]*?<\\?\/\1\s*>/gi, " ")
+    .replace(/<[^>]*>/g, " ");
+}
+
 /** True when the error is deterministic and retrying would only waste backoff time. */
 export function isNonRetryableClassifierError(message: string): boolean {
-  if (TRANSIENT_CLASSIFIER_ERROR_OVERRIDES.test(message)) return false;
-  return NON_RETRYABLE_CLASSIFIER_ERRORS.test(message);
+  const text = visibleText(message);
+  if (TRANSIENT_CLASSIFIER_ERROR_OVERRIDES.test(text)) return false;
+  return NON_RETRYABLE_CLASSIFIER_ERRORS.test(text);
 }
 
 /** Exponential backoff: baseDelayMs after the first failure, doubling per additional failure. */

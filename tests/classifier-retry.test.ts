@@ -402,10 +402,31 @@ test("retry helpers: blacklist matching and backoff math", () => {
 	assert.equal(isNonRetryableClassifierError("Request timed out."), false);
 	assert.equal(isNonRetryableClassifierError("Classifier request timed out after 20000 ms."), false);
 	assert.equal(isNonRetryableClassifierError("socket hang up"), false);
-
 	assert.equal(classifierRetryDelayMs(1, 1000), 1000);
 	assert.equal(classifierRetryDelayMs(2, 1000), 2000);
 	assert.equal(classifierRetryDelayMs(3, 1000), 4000);
+});
+
+test("retry helpers: an HTML error page is judged by its visible text, not by class names or scripts", () => {
+	// Shape of a Cloudflare 502 relayed inside a JSON error: the SDK message carries the raw
+	// page, and Tailwind classes such as "md:border-gray-400" contain a bare "400" token.
+	const page = (body: string, head = "") =>
+		`{"error":{"message":"<!DOCTYPE html>\\n<html class=\\"no-js\\"><head><title>wawazz.xyz | 502: Bad gateway</title>${head}</head>` +
+		`<body><div class=\\"w-1/3 md:border-b md:border-gray-400 py-8\\"><h1>${body}</h1></div></body></html>","code":502,"status":"Bad Gateway"}}`;
+	assert.equal(isNonRetryableClassifierError(page("Error code 502")), false);
+	assert.equal(
+		isNonRetryableClassifierError(page("Error code 502", '<script>var a=401,b=403;</script><style>.x{z-index:404}</style>')),
+		false,
+	);
+	assert.equal(
+		isNonRetryableClassifierError(page("Error code 502", '<script>var a=401;<\\/script>')),
+		false,
+	);
+	// Visible text that really states a deterministic failure still fails closed immediately.
+	assert.equal(isNonRetryableClassifierError(page("403 Forbidden")), true);
+	assert.equal(isNonRetryableClassifierError(page("Error 404: Not Found")), true);
+	// A bare 400 in plain text is unchanged.
+	assert.equal(isNonRetryableClassifierError("HTTP 400 Bad Request"), true);
 });
 
 test("waitForClassifierRetry resolves false when the signal is already aborted", async () => {
