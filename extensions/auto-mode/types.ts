@@ -47,6 +47,8 @@ export type LogConfig = {
 export type AutoModeSettings = {
   enabled?: boolean;
   classifierModel?: string;
+  /** Tried in order when the primary classifier model is unavailable (error, timeout, malformed output, no credentials). */
+  classifierFallbackModels?: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
   /** When true, read-only tools (read/grep/find/ls) are classified instead of auto-allowed. */
   classifyReadOnlyTools?: boolean;
@@ -104,6 +106,7 @@ export type ToolPattern = {
 export type EffectiveConfig = {
   enabled: boolean;
   classifierModel?: string;
+  classifierFallbackModels: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
   classifyReadOnlyTools: boolean;
   fastClassifierMaxTokens: number;
@@ -134,6 +137,10 @@ export type AutoModeState = {
   blockedActions: number;
   classifierAllowed: number;
   classifierDenied: number;
+  /** Classifications decided by a fallback model because an earlier model was unavailable. */
+  classifierFailovers: number;
+  /** Classifications where every classifier model was unavailable, so the action was blocked fail-closed. */
+  classifierUnavailable: number;
   recentDenials: DenialRecord[];
 };
 
@@ -162,10 +169,17 @@ export type ClassificationDecision = {
   decision: "allow" | "block";
   tier: "hard_deny" | "soft_deny" | "allow" | "explicit_intent" | "none";
   reason: string;
+  /** The classifier could not produce a verdict (error, timeout, malformed output, no credentials); distinct from a verdict that happens to block. */
+  unavailable?: true;
 };
+
+/** One classifier model that was unavailable before the decision was made. */
+export type ClassifierFailover = { model: string; reason: string };
 
 /** One classifier attempt: the raw model response (or error) and parsed decision. */
 export type ClassifierIoAttempt = {
+  /** Model this attempt ran against; set when more than one classifier model is configured. */
+  model?: string;
   stage: "fast" | "detailed";
   attempt: number;
   response?: {
@@ -204,6 +218,8 @@ export type ClassifierIo = {
 export type ClassifyResult = ClassificationDecision & {
   reasoning?: ClassifierReasoningLog;
   io?: ClassifierIo;
+  /** Models skipped as unavailable, in order; empty/absent when the first model decided. */
+  failover?: ClassifierFailover[];
 };
 
 export type SettingsSources = {

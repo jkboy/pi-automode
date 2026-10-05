@@ -47,6 +47,7 @@ import type {
   SettingsSources,
   ToolPattern,
 } from "./types.ts";
+import { parseModelSpec } from "./model.ts";
 import { hasOwn, stringArray } from "./utils.ts";
 
 export type GlobalConfigPreparation = {
@@ -283,6 +284,7 @@ export function validateSettingsFile(
       const knownAutoMode = new Set([
         "enabled",
         "classifierModel",
+        "classifierFallbackModels",
         "classifierReasoningLevel",
         "classifierTimeoutMs",
         "classifierRetry",
@@ -319,6 +321,14 @@ export function validateSettingsFile(
       ) {
         diagnostics.push(
           `${source}: autoMode.classifierModel must be a provider/model string`,
+        );
+      }
+      if (
+        hasOwn(autoMode, "classifierFallbackModels") &&
+        !validFallbackModels(autoMode.classifierFallbackModels)
+      ) {
+        diagnostics.push(
+          `${source}: autoMode.classifierFallbackModels must be an array of provider/model strings`,
         );
       }
       if (
@@ -708,6 +718,11 @@ function validDetailedClassifierBudget(value: unknown): value is number {
     Number(value) >= MIN_DETAILED_CLASSIFIER_MAX_TOKENS;
 }
 
+function validFallbackModels(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.every((v) => typeof v === "string" && parseModelSpec(v) !== undefined);
+}
+
 function validClassifierTimeout(value: unknown): value is number {
   return Number.isInteger(value) &&
     Number(value) >= 1000 &&
@@ -723,6 +738,9 @@ function applyAutoModeScalars(
     ...base,
     enabled: typeof settings.enabled === "boolean" ? settings.enabled : base.enabled,
     classifierModel: settings.classifierModel ?? base.classifierModel,
+    classifierFallbackModels: validFallbackModels(settings.classifierFallbackModels)
+      ? settings.classifierFallbackModels
+      : base.classifierFallbackModels,
     classifierReasoningLevel: isClassifierReasoningLevel(
         settings.classifierReasoningLevel,
       )
@@ -795,6 +813,7 @@ export function buildEffectiveConfigFromSources(
 ): EffectiveConfig {
   let config: EffectiveConfig = {
     enabled: true,
+    classifierFallbackModels: [],
     classifyReadOnlyTools: DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     deniedPaths: [...DEFAULT_DENIED_PATHS],

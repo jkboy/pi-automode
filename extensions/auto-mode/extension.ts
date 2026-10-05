@@ -65,6 +65,7 @@ import {
 import { loadedContextFromSystemPromptOptions } from "./transcript.ts";
 import type {
   AutoModeState,
+  ClassifierFailover,
   ClassifierReasoningLog,
   ClassifyAction,
   ClassifyResult,
@@ -136,6 +137,8 @@ type LogCtx = {
   logger: Logger;
   decisionId: string;
   classifierModel?: string;
+  /** Set when a fallback model decided (or all models failed): the models that were unavailable. */
+  classifierFailover?: ClassifierFailover[];
   reasoning: ClassifierReasoningLog;
 };
 
@@ -224,6 +227,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       blockedActions: 0,
       classifierAllowed: 0,
       classifierDenied: 0,
+      classifierFailovers: 0,
+      classifierUnavailable: 0,
       recentDenials: [],
     };
     let loadedContext = "";
@@ -355,6 +360,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           outcome: "block",
           reason: denial.reason,
           classifierModel: logCtx.classifierModel,
+          ...(logCtx.classifierFailover
+            ? { classifierFailover: logCtx.classifierFailover }
+            : {}),
           reasoning: logCtx.reasoning,
         });
       }
@@ -392,6 +400,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           outcome: "allow",
           reason,
           classifierModel: logCtx.classifierModel,
+          ...(logCtx.classifierFailover
+            ? { classifierFailover: logCtx.classifierFailover }
+            : {}),
           reasoning: logCtx.reasoning,
         });
       }
@@ -735,6 +746,17 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         loadedContext,
       );
       logClassifierIo(decision, logCtx);
+      if (decision.unavailable) {
+        state.classifierUnavailable += 1;
+      } else if (decision.failover?.length) {
+        state.classifierFailovers += 1;
+      }
+      if (decision.failover?.length) {
+        logCtx.classifierFailover = decision.failover;
+        if (!decision.unavailable && decision.io) {
+          logCtx.classifierModel = decision.io.model;
+        }
+      }
       if (decision.decision === "allow") {
         state.classifierAllowed += 1;
         return allow(
@@ -828,6 +850,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           blockedActions: 0,
           classifierAllowed: 0,
           classifierDenied: 0,
+          classifierFailovers: 0,
+          classifierUnavailable: 0,
           recentDenials: [],
           enabledOverride: state.enabledOverride,
         };

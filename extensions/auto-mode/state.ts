@@ -20,7 +20,13 @@ export function statusLine(
   const classifier = state.classifierAllowed > 0 || state.classifierDenied > 0
     ? ` ca:${state.classifierAllowed} cd:${state.classifierDenied}`
     : "";
-  return `AM${circle} a:${allowed} d:${state.blockedActions}${classifier}`;
+  const failovers = state.classifierFailovers > 0
+    ? ` fo:${state.classifierFailovers}`
+    : "";
+  const unavailable = state.classifierUnavailable > 0
+    ? ` un:${state.classifierUnavailable}`
+    : "";
+  return `AM${circle} a:${allowed} d:${state.blockedActions}${classifier}${failovers}${unavailable}`;
 }
 
 export function statusText(
@@ -30,11 +36,16 @@ export function statusText(
   return [
     `enabled: ${(state.enabledOverride ?? config.enabled) ? "yes" : "no"}`,
     `classifier: ${config.classifierModel ?? "current session model"}`,
+    ...(config.classifierFallbackModels.length > 0
+      ? [`classifier fallbacks: ${config.classifierFallbackModels.join(", ")}`]
+      : []),
     `classifier reasoning: ${config.classifierReasoningLevel ?? "server default"}`,
     `checked actions: ${state.checkedActions}`,
     `blocked actions: ${state.blockedActions}`,
     `classifier allowed: ${state.classifierAllowed}`,
     `classifier denied: ${state.classifierDenied}`,
+    `classifier failovers: ${state.classifierFailovers}`,
+    `classifier unavailable: ${state.classifierUnavailable}`,
     `permissions.deny rules: ${config.permissionDeny.length}`,
     `permissions.ask rules: ${config.permissionAsk.length}`,
     `permissions.allow rules: ${config.permissionAllow.length}`,
@@ -93,10 +104,20 @@ export function restoreState(ctx: ExtensionContext): AutoModeState {
       blockedActions: entry.data.blockedActions ?? 0,
       classifierAllowed: entry.data.classifierAllowed ?? 0,
       classifierDenied: entry.data.classifierDenied ?? 0,
+      classifierFailovers: entry.data.classifierFailovers ?? 0,
+      classifierUnavailable: entry.data.classifierUnavailable ?? 0,
       recentDenials: Array.isArray(entry.data.recentDenials)
         ? entry.data.recentDenials.slice(-DENIAL_HISTORY_LIMIT)
         : [],
     };
   }
-  return { checkedActions: 0, blockedActions: 0, classifierAllowed: 0, classifierDenied: 0, recentDenials: [] };
+  return {
+    checkedActions: 0,
+    blockedActions: 0,
+    classifierAllowed: 0,
+    classifierDenied: 0,
+    classifierFailovers: 0,
+    classifierUnavailable: 0,
+    recentDenials: [],
+  };
 }

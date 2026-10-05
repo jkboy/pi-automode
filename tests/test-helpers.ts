@@ -144,6 +144,7 @@ export function createFakeCtx(entries: any[] = [], overrides: Record<string, unk
 export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveConfig {
 	return {
 		enabled: true,
+		classifierFallbackModels: [],
 		classifyReadOnlyTools: false,
 		allowInsideWorkingDirectory: false,
 		deniedPaths: [],
@@ -172,6 +173,8 @@ export function baseState(overrides: Partial<AutoModeState> = {}): AutoModeState
 		blockedActions: 0,
 		classifierAllowed: 0,
 		classifierDenied: 0,
+		classifierFailovers: 0,
+		classifierUnavailable: 0,
 		recentDenials: [],
 		...overrides,
 	};

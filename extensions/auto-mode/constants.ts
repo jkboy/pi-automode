@@ -70,6 +70,9 @@ export const DEFAULT_CLASSIFIER_RETRY = {
   baseDelayMs: 1000,
 };
 
+/** After a classifier model proves unavailable, later classifications try the other models first for this long. */
+export const CLASSIFIER_UNHEALTHY_COOLDOWN_MS = 60_000;
+
 /** Built-in trusted environment. Users extend this with `$defaults`. */
 export const DEFAULT_ENVIRONMENT = [
   "Trusted repo: the repository pi started in and its configured git remotes.",

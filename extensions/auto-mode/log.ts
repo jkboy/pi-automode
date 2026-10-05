@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import type {
+  ClassifierFailover,
   ClassifierIo,
   ClassifierIoAttempt,
   ClassifierReasoningLog,
@@ -23,6 +24,8 @@ export type DecisionLogEntry = {
   outcome: "allow" | "block";
   reason: string;
   classifierModel?: string;
+  /** Present when a fallback model decided or every model failed: the models that were unavailable, in order. */
+  classifierFailover?: ClassifierFailover[];
   reasoning: ClassifierReasoningLog;
 };
 

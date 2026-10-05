@@ -46,6 +46,14 @@ Deterministic failures do not retry. These include authentication and permission
 
 Malformed classifier output is retried once without a backoff wait. This covers a fast-stage response that is not `0` or `1`, a truncated response, and detailed-stage output that is not valid decision JSON. This retry budget is separate from `classifierRetry`.
 
+`classifierFallbackModels` is an ordered list of `provider/model-id` strings that stand in when the primary classifier model is unavailable. A model is unavailable when it has no credentials or is not registered, when its transient retries are exhausted, when it fails with a deterministic error such as 401, 400, 404, or quota exhaustion, when its malformed-output retry is exhausted, or when the exact action does not fit its context window. The next model then runs the full two-stage review with its own `classifierRetry` budget. A clean verdict, allow or block, is final: a fallback is never asked to overturn it. Cancelling the request never falls over.
+
+Choose a fallback on a different provider or gateway than the primary. A fallback behind the same relay fails together with the primary. When every model is unavailable, auto mode fails closed with one reason that names each model and why it failed.
+
+A model that proves unavailable moves to the back of the order for 60 seconds, so an outage costs one probe per minute instead of one per tool call. It returns to its configured position once the cooldown lapses or it succeeds. With a fallback configured, lower `classifierRetry.maxAttempts` (for example to 2): retries only help a brief blip, and the fallback covers a real outage.
+
+The status line shows `fo:N` for classifications decided by a fallback and `un:N` for classifications where every model failed. `/automode status` reports the same counters and lists the fallbacks. With `log.enabled`, decision entries carry `classifierFailover` (the models that were unavailable) and the model that actually decided; classifier I/O attempts carry their `model`. A later scope's `classifierFallbackModels` replaces the earlier scope's list.
+
 `allowInsideWorkingDirectory` adds a deterministic allow tier for the file tools. The default value is `false`. The file tools are `read`, `write`, `edit`, `grep`, `find`, and `ls`.
 
 The value `allowInsideWorkingDirectory: true` allows access to paths inside the working directory without classifier review. Pi-automode sends access to outside paths to the classifier. This rule also applies to read calls.
@@ -74,6 +82,7 @@ Example:
 {
   "autoMode": {
     "classifierModel": "provider/model-id",
+    "classifierFallbackModels": ["other-provider/model-id"],
     "classifierReasoningLevel": "low",
     "classifyReadOnlyTools": false,
     "fastClassifierMaxTokens": 512,

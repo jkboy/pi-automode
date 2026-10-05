@@ -11,6 +11,7 @@ import {
   CLASSIFIER_DETAILED_INSTRUCTION,
   CLASSIFIER_FAST_INSTRUCTION,
   CLASSIFIER_SYSTEM_PROMPT,
+  CLASSIFIER_UNHEALTHY_COOLDOWN_MS,
   DEFAULT_CLASSIFIER_RETRY,
   DEFAULT_DETAILED_CLASSIFIER_MAX_TOKENS,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
@@ -26,6 +27,8 @@ import { createTransportProbe } from "./transport.ts";
 import type {
   ClassificationDecision,
   ClassifyAction,
+  ClassifierFailover,
+  ClassifierIo,
   ClassifierIoAttempt,
   ClassifierReasoning,
   ClassifierReasoningLevel,
@@ -77,8 +80,8 @@ export function classifierReasoningForConfig(
 async function resolveClassifier(
   ctx: ExtensionContext,
   config: EffectiveConfig,
+  configured: string | undefined,
 ): Promise<ClassifierResolution> {
-  const configured = config.classifierModel;
   const model = configured
     ? (() => {
       const parsed = parseModelSpec(configured);
@@ -564,13 +567,16 @@ function classifierFailure(
     : response.stopReason === "error"
     ? "Classifier model returned an error response."
     : `${label} response did not stop cleanly (${response.stopReason}).`;
-  return {
-    decision: "block",
-    tier: "none",
-    reason: `${label} failed; auto mode fails closed: ${
+  return unavailableDecision(
+    `${label} failed; auto mode fails closed: ${
       response.errorMessage || fallback
     }`,
-  };
+  );
+}
+
+/** Fail-closed block for "the classifier produced no verdict"; lets the caller fall over to another model. */
+function unavailableDecision(reason: string): ClassificationDecision {
+  return { decision: "block", tier: "none", reason, unavailable: true };
 }
 
 /**
@@ -674,10 +680,8 @@ async function handleTransientError(
   if (!willRetry) {
     return {
       action: "fail",
-      decision: {
-        decision: "block",
-        tier: "none",
-        reason: `${label} failed; auto mode fails closed: ${failure.errorMessage}${
+      decision: unavailableDecision(
+        `${label} failed; auto mode fails closed: ${failure.errorMessage}${
           transientFailureContext(
             failure.classifierModel,
             errorFailures,
@@ -685,17 +689,15 @@ async function handleTransientError(
             failure.earlierTransports,
           )
         }`,
-      },
+      ),
     };
   }
   if (!(await waitForClassifierRetry(delayMs!, signal))) {
     return {
       action: "fail",
-      decision: {
-        decision: "block",
-        tier: "none",
-        reason: `${label} retry was aborted; auto mode fails closed.`,
-      },
+      decision: unavailableDecision(
+        `${label} retry was aborted; auto mode fails closed.`,
+      ),
     };
   }
   return { action: "retry" };
@@ -804,7 +806,7 @@ export async function classifyWithRetry(
         ? "Classifier response was truncated before producing valid decision JSON; auto mode fails closed."
         : "Classifier response was not valid decision JSON; auto mode fails closed.";
   }
-  return { decision: "block", tier: "none", reason: lastReason };
+  return unavailableDecision(lastReason);
 }
 
 /** Run the one-token conservative gate, then detailed review only when requested. */
@@ -935,7 +937,7 @@ export async function classifyInStages(
       : "Fast classifier response was not 0 or 1 after trimming whitespace; auto mode fails closed.";
   }
   if (!enteredDetailed) {
-    return { decision: "block", tier: "none", reason: lastFastReason };
+    return unavailableDecision(lastFastReason);
   }
 
   return classifyWithRetry(
@@ -970,18 +972,97 @@ export function classifierCacheSessionId(ctx: ExtensionContext): string {
   return `pi-automode-${digest}`;
 }
 
+/** Models that recently proved unavailable, by spec; later classifications try them last until the cooldown lapses. */
+const unhealthyUntil = new Map<string, number>();
+
+export function resetClassifierHealth(): void {
+  unhealthyUntil.clear();
+}
+
+/** Primary first, then fallbacks in order; models in cooldown move to the back so an outage costs one probe per cooldown, not one per tool call. */
+function classifierCandidates(
+  config: EffectiveConfig,
+  now: number,
+): Array<string | undefined> {
+  const specs = [
+    ...new Set([config.classifierModel, ...config.classifierFallbackModels]),
+  ];
+  const cooling = (spec: string | undefined) =>
+    spec !== undefined && (unhealthyUntil.get(spec) ?? 0) > now;
+  return [...specs.filter((s) => !cooling(s)), ...specs.filter(cooling)];
+}
+
+const SESSION_MODEL_LABEL = "current session model";
+
+/**
+ * Classify with the primary model, falling over to each configured fallback when
+ * a model is unavailable (no credentials, errors/timeouts after retries, malformed
+ * output, action too large for its context). A clean verdict, allow or block, is
+ * final: a fallback is never consulted to overturn it.
+ */
 export const defaultClassifyAction: ClassifyAction = async (
   ctx,
   config,
   action,
   loadedContext,
 ): Promise<ClassifyResult> => {
-  const resolution = await resolveClassifier(ctx, config);
+  const candidates = classifierCandidates(config, Date.now());
+  const attempts: ClassifierIoAttempt[] = [];
+  const started = Date.now();
+  const failover: ClassifierFailover[] = [];
+  let result!: ClassifyResult;
+  let lastIo: ClassifierIo | undefined;
+  for (const spec of candidates) {
+    result = await classifyWithModel(
+      ctx,
+      config,
+      spec,
+      action,
+      loadedContext,
+      attempts,
+      candidates.length > 1,
+    );
+    lastIo = result.io ?? lastIo;
+    if (!result.unavailable) break;
+    failover.push({ model: spec ?? SESSION_MODEL_LABEL, reason: result.reason });
+    if (ctx.signal?.aborted) break;
+  }
+  if (candidates.length === 1) return result;
+
+  const io = result.io ?? lastIo;
+  const merged = io && { ...io, attempts, durationMs: Date.now() - started };
+  if (result.unavailable) {
+    return {
+      ...result,
+      reason: `All ${failover.length} classifier models failed; auto mode fails closed. ${
+        failover.map((f) => `[${f.model}] ${f.reason}`).join(" | ")
+      }`,
+      failover,
+      ...(merged ? { io: merged } : {}),
+    };
+  }
+  return {
+    ...result,
+    ...(failover.length > 0 ? { failover } : {}),
+    ...(merged ? { io: merged } : {}),
+  };
+};
+
+async function classifyWithModel(
+  ctx: ExtensionContext,
+  config: EffectiveConfig,
+  spec: string | undefined,
+  action: string,
+  loadedContext: string,
+  attempts: ClassifierIoAttempt[],
+  tagAttempts: boolean,
+): Promise<ClassifyResult> {
+  const resolution = await resolveClassifier(ctx, config, spec);
   if (!resolution.classifier || !resolution.completionPlan) {
     return {
-      decision: "block",
-      tier: "none",
-      reason: "No classifier model/API key available; auto mode fails closed.",
+      ...unavailableDecision(
+        "No classifier model/API key available; auto mode fails closed.",
+      ),
       reasoning: resolution.reasoning,
     };
   }
@@ -1004,7 +1085,6 @@ export const defaultClassifyAction: ClassifyAction = async (
     content: [{ type: "text", text: contextText }],
     timestamp: Date.now(),
   };
-  const attempts: ClassifierIoAttempt[] = [];
   const started = Date.now();
   const ioPrompt = {
     system: systemPrompt,
@@ -1025,9 +1105,7 @@ export const defaultClassifyAction: ClassifyAction = async (
   );
   if (actionLimitReason) {
     return {
-      decision: "block",
-      tier: "none",
-      reason: actionLimitReason,
+      ...unavailableDecision(actionLimitReason),
       reasoning: completionPlan.reasoning,
       io: {
         model: formatModelSpec(classifier.model),
@@ -1051,9 +1129,18 @@ export const defaultClassifyAction: ClassifyAction = async (
       timeoutMs: config.classifierTimeoutMs,
       reasoningLevel: completionPlan.reasoningLevel,
       retry: config.classifierRetry,
-      onAttempt: (attempt) => attempts.push(attempt),
+      onAttempt: (attempt) =>
+        attempts.push(
+          tagAttempts ? { ...attempt, model: formatModelSpec(classifier.model) } : attempt,
+        ),
     },
   );
+  if (spec !== undefined) {
+    if (!decision.unavailable) unhealthyUntil.delete(spec);
+    else if (!ctx.signal?.aborted) {
+      unhealthyUntil.set(spec, Date.now() + CLASSIFIER_UNHEALTHY_COOLDOWN_MS);
+    }
+  }
 
   return {
     ...decision,
