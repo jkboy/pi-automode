@@ -37,6 +37,36 @@ export type ClassifierRetryConfig = {
   baseDelayMs: number;
 };
 
+/** First-pass risk scorer (Gemini Decisions API). Its endpoint and key live in the secrets file. */
+export type DecisionJudgeConfig = {
+  enabled: boolean;
+  model: string;
+  timeoutMs: number;
+};
+
+export type DecisionProbabilities = Record<
+  | "hard_deny"
+  | "soft_destructive"
+  | "soft_external"
+  | "soft_policy"
+  | "prompt_injection"
+  | "explicit_user_auth"
+  | "overall_block",
+  number
+>;
+
+/** What the decision judge did with one action. */
+export type DecisionStageResult = {
+  /** escalate: the generative judge decides. unavailable: no usable score, so the generative judge runs in full. */
+  outcome: "allow" | "block" | "escalate" | "unavailable";
+  model: string;
+  reason: string;
+  durationMs: number;
+  probabilities?: DecisionProbabilities;
+  /** The endpoint rejected the key, model, or request; retrying cannot help. */
+  misconfigured?: true;
+};
+
 /** Observability log configuration. Off by default. */
 export type LogConfig = {
   enabled: boolean;
@@ -50,6 +80,10 @@ export type AutoModeSettings = {
   /** Tried in order when the primary classifier model is unavailable (error, timeout, malformed output, no credentials). */
   classifierFallbackModels?: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
+  /** Score actions with the Gemini Decisions API before the generative classifier. */
+  decisionJudge?: Partial<DecisionJudgeConfig>;
+  /** When true, Bash commands made only of known read-only commands skip the classifier. */
+  readOnlyBashFastPath?: boolean;
   /** When true, read-only tools (read/grep/find/ls) are classified instead of auto-allowed. */
   classifyReadOnlyTools?: boolean;
   /** Override the fast-stage completion token budget (default 512). */
@@ -108,6 +142,8 @@ export type EffectiveConfig = {
   classifierModel?: string;
   classifierFallbackModels: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
+  decisionJudge: DecisionJudgeConfig;
+  readOnlyBashFastPath: boolean;
   classifyReadOnlyTools: boolean;
   fastClassifierMaxTokens: number;
   detailedClassifierMaxTokens: number;
@@ -141,6 +177,11 @@ export type AutoModeState = {
   classifierFailovers: number;
   /** Classifications where every classifier model was unavailable, so the action was blocked fail-closed. */
   classifierUnavailable: number;
+  /** Decision judge outcomes; absent until it first runs in the session. */
+  decisionJudge?: Record<DecisionStageResult["outcome"], number>;
+  /** What decided the last action, and how long the review took. */
+  lastKind?: DecisionKind;
+  lastDurationMs?: number;
   recentDenials: DenialRecord[];
 };
 
@@ -155,6 +196,7 @@ export type DenialRecord = {
     | "deterministic-hard-deny"
     | "deterministic-path-deny"
     | "classifier"
+    | "decision-judge"
     | "setup";
 };
 
@@ -163,6 +205,7 @@ export type DecisionKind =
   | DenialRecord["kind"]
   | "permissions.allow"
   | "read-only"
+  | "read-only-bash"
   | "inside-working-directory";
 
 export type ClassificationDecision = {
@@ -220,6 +263,8 @@ export type ClassifyResult = ClassificationDecision & {
   io?: ClassifierIo;
   /** Models skipped as unavailable, in order; empty/absent when the first model decided. */
   failover?: ClassifierFailover[];
+  /** Present when the decision judge is enabled and has a key. */
+  decisionStage?: DecisionStageResult;
 };
 
 export type SettingsSources = {

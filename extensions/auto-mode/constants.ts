@@ -3,6 +3,17 @@ import { resolve } from "node:path";
 
 export const HOME = os.homedir();
 
+/** Pi's agent directory; hosts relocate it with PI_CODING_AGENT_DIR. */
+export const AGENT_DIR = process.env.PI_CODING_AGENT_DIR
+  ? resolve(process.env.PI_CODING_AGENT_DIR.replace(/^~(?=$|[\\/])/, () => HOME))
+  : resolve(HOME, ".pi/agent");
+
+/** Decision judge endpoint and key; kept out of the settings file, which users commit. */
+export const DECISION_JUDGE_SECRETS_PATH = resolve(
+  AGENT_DIR,
+  "secrets/pi-automode.json",
+);
+
 /** Built-in protected paths. Writes to these go to the classifier regardless of allow rules. */
 export const DEFAULT_PROTECTED_PATHS = [
   ".git",
@@ -184,9 +195,9 @@ If an allow exception or explicit user intent overrides a soft-deny rule, return
 To block with hard_deny or soft_deny, the reason must name the listed rule that this action itself matches. Content wording, disclosure, commercial purpose, and how an audience, community, or platform may regard the content match no rule (core semantics rule 6); if they are your only concern, return allow with tier none.`;
 
 export const PI_GLOBAL_SETTINGS = [
-  resolve(HOME, ".pi/agent/extensions/pi-automode/config.json"),
+  resolve(AGENT_DIR, "extensions/pi-automode/config.json"),
 ];
-export const PI_LEGACY_GLOBAL_SETTINGS = resolve(HOME, ".pi/agent/automode.json");
+export const PI_LEGACY_GLOBAL_SETTINGS = resolve(AGENT_DIR, "automode.json");
 export const PI_PROJECT_LOCAL_SETTINGS = [".pi/automode.local.json"];
 export const PI_PROJECT_SHARED_SETTINGS = [".pi/automode.json"];
 
@@ -221,6 +232,16 @@ export const PATH_BEARING_TOOLS = new Set([
  * outside the trusted working tree can be denied by policy.
  */
 export const DEFAULT_CLASSIFY_READ_ONLY_TOOLS = false;
+
+/** Default behavior: every Bash command is classified, including read-only ones. */
+export const DEFAULT_READ_ONLY_BASH_FAST_PATH = false;
+
+/** Decision judge defaults: off until the user enables it and stores a key. */
+export const DEFAULT_DECISION_JUDGE = {
+  enabled: false,
+  model: "gemini-decision-2",
+  timeoutMs: 5000,
+};
 
 /** Default upper bound on fast-stage completion tokens (see PR note). */
 export const DEFAULT_FAST_CLASSIFIER_MAX_TOKENS = 512;

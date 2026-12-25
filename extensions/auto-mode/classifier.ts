@@ -16,6 +16,7 @@ import {
   DEFAULT_DETAILED_CLASSIFIER_MAX_TOKENS,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
 } from "./constants.ts";
+import { runDecisionStage } from "./decision-judge.ts";
 import { formatModelSpec, parseModelSpec } from "./model.ts";
 import {
   classifierRetryDelayMs,
@@ -221,6 +222,8 @@ export type RetryOptions = {
 
 export type StagedClassifierOptions = {
   sessionId: string;
+  /** The decision judge already flagged the action, so the 0/1 gate would add nothing. */
+  skipFastStage?: boolean;
   /** Override the fast-stage token budget; falls back to the default (512). */
   fastClassifierMaxTokens?: number;
   /** Override the detailed-stage token budget; falls back to the default (1200). */
@@ -837,6 +840,7 @@ export async function classifyInStages(
   let lastFastReason =
     "Fast classifier response was not 0 or 1 after trimming whitespace; auto mode fails closed.";
   while (
+    !options.skipFastStage &&
     malformedFailures < maxMalformedAttempts &&
     errorFailures < retry.maxAttempts
   ) {
@@ -936,7 +940,7 @@ export async function classifyInStages(
       ? "Fast classifier response was truncated before producing a 0/1 verdict; auto mode fails closed."
       : "Fast classifier response was not 0 or 1 after trimming whitespace; auto mode fails closed.";
   }
-  if (!enteredDetailed) {
+  if (!enteredDetailed && !options.skipFastStage) {
     return unavailableDecision(lastFastReason);
   }
 
@@ -995,10 +999,8 @@ function classifierCandidates(
 const SESSION_MODEL_LABEL = "current session model";
 
 /**
- * Classify with the primary model, falling over to each configured fallback when
- * a model is unavailable (no credentials, errors/timeouts after retries, malformed
- * output, action too large for its context). A clean verdict, allow or block, is
- * final: a fallback is never consulted to overturn it.
+ * Score with the decision judge when it is configured, then let the generative
+ * classifier settle whatever it could not. Its near-certain blocks are final.
  */
 export const defaultClassifyAction: ClassifyAction = async (
   ctx,
@@ -1006,6 +1008,38 @@ export const defaultClassifyAction: ClassifyAction = async (
   action,
   loadedContext,
 ): Promise<ClassifyResult> => {
+  const decisionStage = await runDecisionStage(ctx, config, action);
+  if (decisionStage?.outcome === "allow" || decisionStage?.outcome === "block") {
+    return {
+      decision: decisionStage.outcome,
+      tier: decisionStage.outcome === "block" ? "hard_deny" : "none",
+      reason: decisionStage.reason,
+      decisionStage,
+    };
+  }
+  const result = await classifyWithFallbacks(
+    ctx,
+    config,
+    action,
+    loadedContext,
+    decisionStage?.outcome === "escalate",
+  );
+  return decisionStage ? { ...result, decisionStage } : result;
+};
+
+/**
+ * Classify with the primary model, falling over to each configured fallback when
+ * a model is unavailable (no credentials, errors/timeouts after retries, malformed
+ * output, action too large for its context). A clean verdict, allow or block, is
+ * final: a fallback is never consulted to overturn it.
+ */
+async function classifyWithFallbacks(
+  ctx: ExtensionContext,
+  config: EffectiveConfig,
+  action: string,
+  loadedContext: string,
+  skipFastStage: boolean,
+): Promise<ClassifyResult> {
   const candidates = classifierCandidates(config, Date.now());
   const attempts: ClassifierIoAttempt[] = [];
   const started = Date.now();
@@ -1021,6 +1055,7 @@ export const defaultClassifyAction: ClassifyAction = async (
       loadedContext,
       attempts,
       candidates.length > 1,
+      skipFastStage,
     );
     lastIo = result.io ?? lastIo;
     if (!result.unavailable) break;
@@ -1046,7 +1081,7 @@ export const defaultClassifyAction: ClassifyAction = async (
     ...(failover.length > 0 ? { failover } : {}),
     ...(merged ? { io: merged } : {}),
   };
-};
+}
 
 async function classifyWithModel(
   ctx: ExtensionContext,
@@ -1056,6 +1091,7 @@ async function classifyWithModel(
   loadedContext: string,
   attempts: ClassifierIoAttempt[],
   tagAttempts: boolean,
+  skipFastStage: boolean,
 ): Promise<ClassifyResult> {
   const resolution = await resolveClassifier(ctx, config, spec);
   if (!resolution.classifier || !resolution.completionPlan) {
@@ -1124,6 +1160,7 @@ async function classifyWithModel(
     ctx.signal,
     {
       sessionId: classifierCacheSessionId(ctx),
+      skipFastStage,
       fastClassifierMaxTokens: config.fastClassifierMaxTokens,
       detailedClassifierMaxTokens: config.detailedClassifierMaxTokens,
       timeoutMs: config.classifierTimeoutMs,

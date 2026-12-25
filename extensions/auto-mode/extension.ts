@@ -14,6 +14,7 @@ import {
   serializeClassifierAction,
 } from "./classifier.ts";
 import { analyzeBash, type BashAnalysis } from "./bash.ts";
+import { isReadOnlyBash } from "./bash-read-only.ts";
 import {
   AUTO_MODE_GUIDANCE,
   DEFAULT_ALLOW,
@@ -62,6 +63,7 @@ import {
   statusLine,
   statusText,
 } from "./state.ts";
+import { recordReview, runtimeStats } from "./runtime-stats.ts";
 import { loadedContextFromSystemPromptOptions } from "./transcript.ts";
 import type {
   AutoModeState,
@@ -71,6 +73,7 @@ import type {
   ClassifyResult,
   ConfigLoadResult,
   DecisionKind,
+  DecisionStageResult,
   DenialRecord,
   EffectiveConfig,
 } from "./types.ts";
@@ -91,6 +94,20 @@ function canonicalPath(path: string): string {
     return resolve(path);
   }
 }
+
+/** Identifies one version of a settings file; undefined when it does not exist. */
+function fileStamp(path: string): string | undefined {
+  try {
+    const { mtimeMs, size } = statSync(path);
+    return `${mtimeMs}:${size}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A rejected key degrades every review to the slow path without failing, so say it, but not on every call. */
+const MISCONFIGURED_NOTICE_INTERVAL_MS = 30 * 60_000;
+let lastMisconfiguredNoticeAt = 0;
 
 const EXTENSION_PATH = canonicalPath(fileURLToPath(import.meta.url));
 const EXTENSION_ENTRY_PATH = canonicalPath(
@@ -139,6 +156,9 @@ type LogCtx = {
   classifierModel?: string;
   /** Set when a fallback model decided (or all models failed): the models that were unavailable. */
   classifierFailover?: ClassifierFailover[];
+  decisionStage?: DecisionStageResult;
+  /** Time spent in review; unset for local decisions. */
+  durationMs?: number;
   reasoning: ClassifierReasoningLog;
 };
 
@@ -233,6 +253,24 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     };
     let loadedContext = "";
     let globalConfigNoticeShown = false;
+    let globalConfigStamp = fileStamp(globalConfig.activePath);
+
+    /** Pick up settings saved by a host UI without a new session. */
+    function reloadChangedConfig(ctx: ExtensionContext): void {
+      const stamp = fileStamp(globalConfig.activePath);
+      if (stamp === globalConfigStamp) return;
+      globalConfigStamp = stamp;
+      loadResult = loadConfigWithDiagnostics(ctx.cwd, projectIsTrusted(ctx));
+      config = loadResult.config;
+      configDiagnostics = loadResult.diagnostics;
+    }
+
+    /** Record what decided the action; the duration belongs to that decision only. */
+    function noteDecision(kind: DecisionKind, logCtx: LogCtx): void {
+      state.lastKind = kind;
+      if (logCtx.durationMs === undefined) delete state.lastDurationMs;
+      else state.lastDurationMs = logCtx.durationMs;
+    }
 
     function effectiveConfig(): EffectiveConfig {
       return {
@@ -344,6 +382,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state.blockedActions += 1;
       state.lastDecision = "block";
       state.lastReason = denial.reason;
+      noteDecision(denial.kind, logCtx);
       pushDenial(state, denial);
       persist();
       updateUi(ctx);
@@ -363,6 +402,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           ...(logCtx.classifierFailover
             ? { classifierFailover: logCtx.classifierFailover }
             : {}),
+          ...(logCtx.decisionStage ? { decisionStage: logCtx.decisionStage } : {}),
           reasoning: logCtx.reasoning,
         });
       }
@@ -385,6 +425,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     ): undefined {
       state.lastDecision = "allow";
       state.lastReason = reason;
+      noteDecision(kind, logCtx);
       persist();
       updateUi(ctx);
       if (logCtx.logger.enabled) {
@@ -403,6 +444,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           ...(logCtx.classifierFailover
             ? { classifierFailover: logCtx.classifierFailover }
             : {}),
+          ...(logCtx.decisionStage ? { decisionStage: logCtx.decisionStage } : {}),
           reasoning: logCtx.reasoning,
         });
       }
@@ -416,6 +458,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       );
       config = loadResult.config;
       configDiagnostics = loadResult.diagnostics;
+      globalConfigStamp = fileStamp(globalConfig.activePath);
       state = restoreState(ctx);
       if (
         ctx.hasUI &&
@@ -431,7 +474,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       updateUi(ctx);
     });
 
-    pi.on("before_agent_start", (event) => {
+    pi.on("before_agent_start", (event, ctx) => {
+      reloadChangedConfig(ctx);
       const cfg = effectiveConfig();
       if (!cfg.enabled) return undefined;
       loadedContext = loadedContextFromSystemPromptOptions(
@@ -448,7 +492,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       // 4. deterministic path denials,
       // 5. accepted ask rules force classifier review and skip all allow tiers,
       // 6. inside-CWD, permissions.allow, and read-only allow tiers,
-      // 7. classifier for every remaining action, fail-closed on setup/parse errors.
+      // 7. decision judge, then classifier, for every remaining action, fail-closed on setup/parse errors.
       const cfg = effectiveConfig();
       if (!cfg.enabled) return undefined;
       if (ctx.signal?.aborted) return { block: true, reason: "Cancelled" };
@@ -739,13 +783,59 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         );
       }
 
+      if (
+        cfg.readOnlyBashFastPath && !askRequiresClassifier &&
+        bashAnalysis && isReadOnlyBash(bashAnalysis)
+      ) {
+        runtimeStats().readOnlyBash += 1;
+        return allow(
+          ctx,
+          "read-only-bash",
+          "Read-only Bash command",
+          event.toolName,
+          summary,
+          logCtx,
+        );
+      }
+
+      const reviewStarted = Date.now();
       const decision = await classify(
         ctx,
         cfg,
         serializeClassifierAction(event.toolName, input),
         loadedContext,
       );
+      logCtx.durationMs = Date.now() - reviewStarted;
+      recordReview(decision, logCtx.durationMs);
       logClassifierIo(decision, logCtx);
+      const stage = decision.decisionStage;
+      if (stage) {
+        logCtx.decisionStage = stage;
+        state.decisionJudge ??= { allow: 0, block: 0, escalate: 0, unavailable: 0 };
+        state.decisionJudge[stage.outcome] += 1;
+        if (
+          stage.misconfigured && ctx.hasUI &&
+          Date.now() - lastMisconfiguredNoticeAt > MISCONFIGURED_NOTICE_INTERVAL_MS
+        ) {
+          lastMisconfiguredNoticeAt = Date.now();
+          ctx.ui.notify(
+            `Auto mode decision judge (${stage.model}) rejected the request: ${stage.reason}. The classifier model reviews every action until this is fixed.`,
+            "warning",
+          );
+        }
+        if (stage.outcome === "allow") {
+          return allow(ctx, "decision-judge", decision.reason, event.toolName, summary, logCtx);
+        }
+        if (stage.outcome === "block") {
+          return block(ctx, {
+            timestamp: Date.now(),
+            toolName: event.toolName,
+            reason: decision.reason,
+            action: summary,
+            kind: "decision-judge",
+          }, logCtx);
+        }
+      }
       if (decision.unavailable) {
         state.classifierUnavailable += 1;
       } else if (decision.failover?.length) {

@@ -15,7 +15,12 @@ import {
   resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOME, PATH_BEARING_TOOLS, PROFILE_FILES } from "./constants.ts";
+import {
+  AGENT_DIR,
+  HOME,
+  PATH_BEARING_TOOLS,
+  PROFILE_FILES,
+} from "./constants.ts";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
@@ -236,19 +241,21 @@ export function isSafetyControlPath(path: string, cwd: string): boolean {
   const policyCwd = resolvePathForPolicy(cwd) ?? resolve(cwd);
   const normalized = normalizeProtectedPathForMatch(policyPath);
   const file = basename(normalized);
-  const piAgentRoot = normalizeProtectedPathForMatch(
-    resolve(HOME, ".pi/agent"),
-  );
-  const globalExtensions = `${piAgentRoot}/extensions`;
-  const globalSettings = `${piAgentRoot}/settings`;
-  if (
-    normalized === `${piAgentRoot}/settings.json` ||
-    normalized === globalExtensions ||
-    normalized.startsWith(`${globalExtensions}/`) ||
-    normalized === globalSettings ||
-    normalized.startsWith(`${globalSettings}/`)
-  ) {
-    return true;
+  for (const agentDir of new Set([resolve(HOME, ".pi/agent"), AGENT_DIR])) {
+    const piAgentRoot = normalizeProtectedPathForMatch(agentDir);
+    const globalExtensions = `${piAgentRoot}/extensions`;
+    const globalSettings = `${piAgentRoot}/settings`;
+    if (
+      normalized === `${piAgentRoot}/settings.json` ||
+      // Names the endpoint that judges actions; whoever writes it controls the verdict.
+      normalized === `${piAgentRoot}/secrets/pi-automode.json` ||
+      normalized === globalExtensions ||
+      normalized.startsWith(`${globalExtensions}/`) ||
+      normalized === globalSettings ||
+      normalized.startsWith(`${globalSettings}/`)
+    ) {
+      return true;
+    }
   }
   if (
     normalized.endsWith("/.pi/auto-mode.json") ||
@@ -281,6 +288,7 @@ export function shellPathTokenToPath(
     .replace(/^\$\{HOME\}(?=\/|$)/, HOME);
   if (shellText === "~") value = HOME;
   else if (shellText.startsWith("~/")) value = resolve(HOME, value.slice(2));
+  value = normalizeWindowsShellPath(value);
   return isAbsolute(value) ? resolve(value) : resolve(cwd, value);
 }
 

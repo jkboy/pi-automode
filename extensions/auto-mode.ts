@@ -8,8 +8,10 @@
 
 export * from "./auto-mode/classifier.ts";
 export * from "./auto-mode/bash.ts";
+export * from "./auto-mode/bash-read-only.ts";
 export * from "./auto-mode/config.ts";
 export * from "./auto-mode/constants.ts";
+export * from "./auto-mode/decision-judge.ts";
 export * from "./auto-mode/extension.ts";
 export * from "./auto-mode/hard-deny.ts";
 export * from "./auto-mode/log.ts";
@@ -18,6 +20,7 @@ export * from "./auto-mode/model-selector.ts";
 export * from "./auto-mode/paths.ts";
 export * from "./auto-mode/permissions.ts";
 export * from "./auto-mode/retry.ts";
+export * from "./auto-mode/runtime-stats.ts";
 export * from "./auto-mode/state.ts";
 export * from "./auto-mode/transcript.ts";
 export * from "./auto-mode/transport.ts";

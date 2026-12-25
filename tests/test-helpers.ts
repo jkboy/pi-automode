@@ -145,6 +145,8 @@ export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveC
 	return {
 		enabled: true,
 		classifierFallbackModels: [],
+		decisionJudge: { enabled: false, model: "gemini-decision-2", timeoutMs: 5000 },
+		readOnlyBashFastPath: false,
 		classifyReadOnlyTools: false,
 		allowInsideWorkingDirectory: false,
 		deniedPaths: [],

@@ -46,6 +46,16 @@ export function statusText(
     `classifier denied: ${state.classifierDenied}`,
     `classifier failovers: ${state.classifierFailovers}`,
     `classifier unavailable: ${state.classifierUnavailable}`,
+    `decision judge: ${config.decisionJudge.enabled ? config.decisionJudge.model : "off"}`,
+    ...(state.decisionJudge
+      ? [
+        `decision judge outcomes: ${
+          Object.entries(state.decisionJudge)
+            .map(([outcome, count]) => `${outcome} ${count}`)
+            .join(", ")
+        }`,
+      ]
+      : []),
     `permissions.deny rules: ${config.permissionDeny.length}`,
     `permissions.ask rules: ${config.permissionAsk.length}`,
     `permissions.allow rules: ${config.permissionAllow.length}`,
@@ -106,6 +116,9 @@ export function restoreState(ctx: ExtensionContext): AutoModeState {
       classifierDenied: entry.data.classifierDenied ?? 0,
       classifierFailovers: entry.data.classifierFailovers ?? 0,
       classifierUnavailable: entry.data.classifierUnavailable ?? 0,
+      ...(entry.data.decisionJudge
+        ? { decisionJudge: { ...entry.data.decisionJudge } }
+        : {}),
       recentDenials: Array.isArray(entry.data.recentDenials)
         ? entry.data.recentDenials.slice(-DENIAL_HISTORY_LIMIT)
         : [],

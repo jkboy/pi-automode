@@ -54,6 +54,31 @@ A model that proves unavailable moves to the back of the order for 60 seconds, s
 
 The status line shows `fo:N` for classifications decided by a fallback and `un:N` for classifications where every model failed. `/automode status` reports the same counters and lists the fallbacks. With `log.enabled`, decision entries carry `classifierFailover` (the models that were unavailable) and the model that actually decided; classifier I/O attempts carry their `model`. A later scope's `classifierFallbackModels` replaces the earlier scope's list.
 
+`decisionJudge` adds a first pass that scores each action with the Gemini Decisions API before any generative model runs. It is an object with three fields: `enabled` (default `false`), `model` (default `gemini-decision-2`), and `timeoutMs` (default 5000, minimum 1000). The endpoint returns probabilities for seven fixed questions and no text, so it cannot truncate or emit malformed JSON.
+
+| Scores | Result |
+| --- | --- |
+| Every risk is low, or the user directly authorized a soft-deny risk | Allow. No generative model runs. |
+| `hard_deny` or `prompt_injection` is at least 85% | Block. No second model can reopen it. |
+| Anything in between | The generative classifier decides. It starts at the detailed stage, because the 0/1 stage would only repeat the flag. |
+| No usable answer (no key, timeout, quota, HTTP error, action over 32,000 characters) | The generative classifier runs its full two-stage review. |
+
+A failure never allows an action. After a failure the first pass sits out for 60 seconds, for the shorter delay the server asks for, or for 15 minutes when a daily quota is spent. A rejected key or model shows one warning every 30 minutes at most.
+
+The API key and the base URL are not settings. Store both in `~/.pi/agent/secrets/pi-automode.json`, so no configuration source can send the key to another host:
+
+```json
+{ "decisionJudge": { "apiKey": "...", "baseUrl": "https://generativelanguage.googleapis.com" } }
+```
+
+`baseUrl` is optional. Pi-automode reads the file for each action, so a new key applies at once. It hard-denies agent edits to this file.
+
+The request contains the policy, the working directory, a short transcript, and the exact action. Google uses content sent with an unpaid key to improve its products, and human reviewers may read it. Use a key from a project with billing enabled for private work.
+
+`readOnlyBashFastPath: true` allows Bash commands that only read without a review. The default is `false`. Every command in the line must be on a fixed list (such as `git status`, `git diff`, `grep`, `ls`, `cat`, `sed -n 1,20p`) with arguments that cannot write a file or start a program. Variables, substitutions, loops, file redirects, leading assignments, program paths, and names that suggest credentials still go to review. The tier runs after permission rules, hard-deny checks, and path denials. An accepted ask rule disables it for that call. Unlike `"allow": ["bash(git branch*)"]`, it does not cover `git branch -D main`.
+
+Pi-automode reloads the global settings file at the start of a prompt when the file has changed.
+
 `allowInsideWorkingDirectory` adds a deterministic allow tier for the file tools. The default value is `false`. The file tools are `read`, `write`, `edit`, `grep`, `find`, and `ls`.
 
 The value `allowInsideWorkingDirectory: true` allows access to paths inside the working directory without classifier review. Pi-automode sends access to outside paths to the classifier. This rule also applies to read calls.
@@ -84,6 +109,8 @@ Example:
     "classifierModel": "provider/model-id",
     "classifierFallbackModels": ["other-provider/model-id"],
     "classifierReasoningLevel": "low",
+    "decisionJudge": { "enabled": false, "model": "gemini-decision-2", "timeoutMs": 5000 },
+    "readOnlyBashFastPath": false,
     "classifyReadOnlyTools": false,
     "fastClassifierMaxTokens": 512,
     "detailedClassifierMaxTokens": 1200,

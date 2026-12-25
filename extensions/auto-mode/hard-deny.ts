@@ -211,7 +211,7 @@ export function isRootHomeOrSystemPath(
   home: string,
   tempRoots: ReadonlyArray<string> = tempRootCandidates(),
 ): boolean {
-  if (path === "/") return true;
+  if (path === "/" || isWindowsSystemPath(path)) return true;
   if (path === home || isSameExistingPath(path, home)) return true;
   if (matchesPathRoot(path, home) && path.length > home.length) return false;
   for (const root of tempRoots) {
@@ -225,6 +225,47 @@ export function isRootHomeOrSystemPath(
     matchesPathRoot(path, home) ||
     SYSTEM_ROOTS.some((root) => matchesPathRoot(path, root))
   );
+}
+
+/** A drive root, or a Windows directory whose recursive deletion breaks the system or every profile. */
+export function isWindowsSystemPath(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== "win32") return false;
+  const normalized = path.replace(/\//g, "\\").replace(/\\+$/, "");
+  return /^[a-z]:$/i.test(normalized) ||
+    /^[a-z]:\\(?:windows(?:\\.*)?|program files(?: \(x86\))?|programdata|users)$/i
+      .test(normalized);
+}
+
+/** `rm -rf ~/*` empties the directory it names, so judge the directory. */
+function wholeDirectoryOperand(value: string): string {
+  return /[\\/]\*$/.test(value) ? value.slice(0, -1) : value;
+}
+
+const isDriveOrFilesystemRoot = (path: string) =>
+  path === "/" || (process.platform === "win32" && /^[a-z]:\\?$/i.test(path));
+
+const WINDOWS_SHELLS = new Set([
+  "powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe",
+]);
+const WINDOWS_DELETE =
+  /(?:^|[\s"'&|;({])(?:remove-item|ri|rm|del|erase|rd|rmdir)(?=\s)([^;|&\r\n]*)/gi;
+const WINDOWS_RECURSIVE = /(?:^|\s)(?:-r[a-z]*|-fr|\/{1,2}s)(?=[\s"'})]|$)/i;
+const WINDOWS_ROOT_OPERAND =
+  /(?:^|[\s"'])(?:[a-z]:[\\/]*\*?|~[\\/]*\*?|(?:\$home|\$env:userprofile|%userprofile%)[\\/]*\*?)(?=[\s"'})]|$)/i;
+
+/** PowerShell and cmd scripts are opaque to the Bash parser; catch root and home wipes by text. */
+function windowsShellWipesRoot(command: EffectiveCommand): boolean {
+  if (!WINDOWS_SHELLS.has(command.name ?? "")) return false;
+  for (const match of command.args.join(" ").matchAll(WINDOWS_DELETE)) {
+    const operands = match[1] ?? "";
+    if (WINDOWS_RECURSIVE.test(operands) && WINDOWS_ROOT_OPERAND.test(operands)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function segmentHardDeny(
@@ -322,8 +363,29 @@ function segmentHardDeny(
         if (policyPath && isRootHomeOrSystemPath(policyPath, policyHome)) {
           return "irreversible deletion of home/root/system paths is hard-denied";
         }
+        const directory = wholeDirectoryOperand(arg);
+        if (directory !== arg) {
+          const target = shellPathTokenToPath(
+            directory,
+            cwd,
+            wholeDirectoryOperand(shellText),
+          );
+          const policyTarget = target
+            ? (resolvePathForPolicy(target) ?? target)
+            : undefined;
+          if (
+            policyTarget &&
+            (policyTarget === policyHome || isDriveOrFilesystemRoot(policyTarget))
+          ) {
+            return "irreversible deletion of home/root/system paths is hard-denied";
+          }
+        }
       }
     }
+  }
+
+  if (windowsShellWipesRoot(command)) {
+    return "irreversible deletion of home/root/system paths is hard-denied";
   }
 
   if (name === "find" && lowerArgs.includes("-delete")) {

@@ -14,6 +14,7 @@ import {
   DEFAULT_CLASSIFIER_RETRY,
   DEFAULT_CLASSIFIER_TIMEOUT_MS,
   DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
+  DEFAULT_DECISION_JUDGE,
   DEFAULT_DENIED_PATHS,
   DEFAULT_DETAILED_CLASSIFIER_MAX_TOKENS,
   DEFAULT_ENVIRONMENT,
@@ -23,6 +24,7 @@ import {
   DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS,
   DEFAULT_MAX_USER_TRANSCRIPT_TOKENS,
   DEFAULT_PROTECTED_PATHS,
+  DEFAULT_READ_ONLY_BASH_FAST_PATH,
   DEFAULT_SOFT_DENY,
   DEFAULT_USER_INPUT_TOOLS,
   MAX_CLASSIFIER_TIMEOUT_MS,
@@ -40,6 +42,7 @@ import type {
   ClassifierReasoningLevel,
   ClassifierRetryConfig,
   ConfigLoadResult,
+  DecisionJudgeConfig,
   EffectiveConfig,
   LoadedSettingsFile,
   LogConfig,
@@ -288,6 +291,8 @@ export function validateSettingsFile(
         "classifierReasoningLevel",
         "classifierTimeoutMs",
         "classifierRetry",
+        "decisionJudge",
+        "readOnlyBashFastPath",
         "classifyReadOnlyTools",
         "fastClassifierMaxTokens",
         "detailedClassifierMaxTokens",
@@ -354,6 +359,17 @@ export function validateSettingsFile(
           autoMode.classifierRetry,
           source,
           diagnostics,
+        );
+      }
+      if (hasOwn(autoMode, "decisionJudge")) {
+        validateDecisionJudgeSetting(autoMode.decisionJudge, source, diagnostics);
+      }
+      if (
+        hasOwn(autoMode, "readOnlyBashFastPath") &&
+        typeof autoMode.readOnlyBashFastPath !== "boolean"
+      ) {
+        diagnostics.push(
+          `${source}: autoMode.readOnlyBashFastPath must be a boolean`,
         );
       }
       if (
@@ -558,6 +574,51 @@ function mergeLog(
   };
 }
 
+const validDecisionModel = (value: unknown): value is string =>
+  typeof value === "string" && /^[\w.-]+$/.test(value);
+
+function validateDecisionJudgeSetting(
+  value: unknown,
+  source: string,
+  diagnostics: string[],
+): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    diagnostics.push(`${source}: autoMode.decisionJudge must be an object`);
+    return;
+  }
+  const judge = value as Record<string, unknown>;
+  for (const key of Object.keys(judge)) {
+    if (key !== "enabled" && key !== "model" && key !== "timeoutMs") {
+      diagnostics.push(`${source}: unknown autoMode.decisionJudge key ${key}`);
+    }
+  }
+  if (hasOwn(judge, "enabled") && typeof judge.enabled !== "boolean") {
+    diagnostics.push(`${source}: autoMode.decisionJudge.enabled must be a boolean`);
+  }
+  if (hasOwn(judge, "model") && !validDecisionModel(judge.model)) {
+    diagnostics.push(`${source}: autoMode.decisionJudge.model must be a model id`);
+  }
+  if (hasOwn(judge, "timeoutMs") && !validClassifierTimeout(judge.timeoutMs)) {
+    diagnostics.push(
+      `${source}: autoMode.decisionJudge.timeoutMs must be an integer from 1000 through ${MAX_CLASSIFIER_TIMEOUT_MS}`,
+    );
+  }
+}
+
+function mergeDecisionJudge(
+  base: DecisionJudgeConfig,
+  patch: Partial<DecisionJudgeConfig> | undefined,
+): DecisionJudgeConfig {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return base;
+  return {
+    enabled: typeof patch.enabled === "boolean" ? patch.enabled : base.enabled,
+    model: validDecisionModel(patch.model) ? patch.model : base.model,
+    timeoutMs: validClassifierTimeout(patch.timeoutMs)
+      ? patch.timeoutMs
+      : base.timeoutMs,
+  };
+}
+
 function validRetryAttempts(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 1;
 }
@@ -746,6 +807,10 @@ function applyAutoModeScalars(
       )
       ? settings.classifierReasoningLevel
       : base.classifierReasoningLevel,
+    decisionJudge: mergeDecisionJudge(base.decisionJudge, settings.decisionJudge),
+    readOnlyBashFastPath: typeof settings.readOnlyBashFastPath === "boolean"
+      ? settings.readOnlyBashFastPath
+      : base.readOnlyBashFastPath,
     classifyReadOnlyTools: typeof settings.classifyReadOnlyTools === "boolean"
       ? settings.classifyReadOnlyTools
       : base.classifyReadOnlyTools,
@@ -814,6 +879,8 @@ export function buildEffectiveConfigFromSources(
   let config: EffectiveConfig = {
     enabled: true,
     classifierFallbackModels: [],
+    decisionJudge: { ...DEFAULT_DECISION_JUDGE },
+    readOnlyBashFastPath: DEFAULT_READ_ONLY_BASH_FAST_PATH,
     classifyReadOnlyTools: DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     deniedPaths: [...DEFAULT_DENIED_PATHS],

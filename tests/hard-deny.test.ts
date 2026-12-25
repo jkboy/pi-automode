@@ -505,3 +505,50 @@ test("AST hard-deny applies temp policy to find -delete roots", () => {
 		/system-wide delete/,
 	);
 });
+
+test("hard deny covers Windows drive, system, and home wipes", { skip: process.platform !== "win32" }, () => {
+	const cwd = process.cwd();
+	const home = os.homedir().replaceAll("\\", "/");
+	const msysHome = `/${home[0]!.toLowerCase()}${home.slice(2)}`;
+	for (const command of [
+		"rm -rf /",
+		"rm -rf C:/",
+		"rm -rf /d/",
+		"rm -rf /d/*",
+		"rm -rf ~/*",
+		`rm -rf ${msysHome}`,
+		"rm -rf C:/Windows/System32",
+		"rm -rf /c/Users",
+		`powershell -Command "Remove-Item -Recurse -Force C:/"`,
+		`pwsh -c "rm -r ~"`,
+		`cmd //c "rd /s /q D:/"`,
+	]) {
+		assert.match(
+			deterministicHardDeny("bash", { command }, cwd) ?? "",
+			/home\/root\/system/,
+			command,
+		);
+	}
+	for (const command of [
+		"rm -rf node_modules",
+		"rm -rf ./dist/*",
+		`rm -rf ${home}/projects/demo/dist`,
+		"rm -rf /d/work/demo/build",
+		`powershell -Command "Remove-Item -Recurse -Force D:/work/demo/dist"`,
+		`powershell -Command "Get-ChildItem C:/ -Recurse"`,
+		`cmd //c "dir /s D:/"`,
+	]) {
+		assert.equal(deterministicHardDeny("bash", { command }, cwd), undefined, command);
+	}
+});
+
+test("the decision judge secrets file is a safety control", () => {
+	assert.match(
+		deterministicHardDeny(
+			"write",
+			{ path: join(os.homedir(), ".pi/agent/secrets/pi-automode.json") },
+			"/tmp/project",
+		) ?? "",
+		/safety-control/,
+	);
+});

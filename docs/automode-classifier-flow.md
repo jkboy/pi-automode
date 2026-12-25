@@ -155,7 +155,7 @@ If a rule matches without an available UI, pi-automode blocks the action. If a U
 
 The dialog contains the matched rule and the action summary.
 
-Approving that dialog does not run the tool directly. Deterministic denial checks continue first. After these checks pass, the classifier reviews the call. The call cannot use `allowInsideWorkingDirectory`, `permissions.allow`, or the read-only fast path.
+Approving that dialog does not run the tool directly. Deterministic denial checks continue first. After these checks pass, the classifier reviews the call. The call cannot use `allowInsideWorkingDirectory`, `permissions.allow`, or the read-only fast paths.
 
 ### `permissions.allow`
 
@@ -192,7 +192,7 @@ Current deterministic blocks include these actions:
 - edits to auto-mode or Pi permission safety-control files
 - weaker TLS or certificate verification
 - persistence changes such as cron jobs, launch agents, and system service enablement
-- dangerous recursive deletes of root, home, or system paths
+- dangerous recursive deletes of root, home, or system paths, including Windows drive roots and `C:/Windows`, and PowerShell or cmd commands that name them
 - selected system or SSH permission mutations
 
 The `bash` checks use the `unbash` abstract syntax tree. They inspect chains, pipelines, compound commands, substitutions, redirects, and literal shell-wrapper scripts.
@@ -212,6 +212,8 @@ read, grep, find, ls
 ```
 
 Pi-automode still allows reads to protected paths.
+
+`readOnlyBashFastPath: true` adds the same bypass for Bash commands that only read. `decisionJudge` adds a scoring pass before the classifier. See [Configuration](configuration.md) for both.
 
 Two optional fields change the deterministic tier. `deniedPaths` blocks matching file-tool paths before classifier review or an allow tier.
 

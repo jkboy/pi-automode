@@ -9,6 +9,7 @@ import type {
   ClassifierReasoningLog,
   ClassificationDecision,
   DecisionKind,
+  DecisionStageResult,
 } from "./types.ts";
 
 /** A final allow/block decision for a tool call. */
@@ -26,6 +27,8 @@ export type DecisionLogEntry = {
   classifierModel?: string;
   /** Present when a fallback model decided or every model failed: the models that were unavailable, in order. */
   classifierFailover?: ClassifierFailover[];
+  /** Present when the decision judge scored the action first. */
+  decisionStage?: DecisionStageResult;
   reasoning: ClassifierReasoningLog;
 };
 
