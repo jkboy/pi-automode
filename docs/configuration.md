@@ -63,7 +63,7 @@ The status line shows `fo:N` for classifications decided by a fallback and `un:N
 | Anything in between | The generative classifier decides. It starts at the detailed stage, because the 0/1 stage would only repeat the flag. |
 | No usable answer (no key, timeout, quota, HTTP error, action over 32,000 characters) | The generative classifier runs its full two-stage review. |
 
-A failure never allows an action. After a failure the first pass sits out for 60 seconds, for the shorter delay the server asks for, or for 15 minutes when a daily quota is spent. A rejected key or model shows one warning every 30 minutes at most.
+A failure never allows an action. After a failure the first pass sits out for 60 seconds, for the shorter delay the server asks for, or for 15 minutes when a daily quota is spent. A changed key, base URL, or model ends the wait. A rejected key or model shows one warning every 30 minutes at most.
 
 The API key and the base URL are not settings. Store both in `~/.pi/agent/secrets/pi-automode.json`, so no configuration source can send the key to another host:
 

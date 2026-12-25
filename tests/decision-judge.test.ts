@@ -71,7 +71,7 @@ const CREDENTIALS = { baseUrl: "https://example.test", apiKey: "secret-key-123" 
 /** Run the stage against scripted responses; an Error entry rejects the request. */
 async function runStage(
 	script: Array<Response | Error>,
-	options: { action?: string; now?: () => number; config?: object } = {},
+	options: { action?: string; now?: () => number; config?: object; apiKey?: string } = {},
 ) {
 	const requests: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
 	const result = await runDecisionStage(
@@ -79,7 +79,7 @@ async function runStage(
 		baseConfig({ decisionJudge: JUDGE_ON, ...options.config }),
 		options.action ?? "tool: bash\ncommand: npm test",
 		{
-			credentials: () => CREDENTIALS,
+			credentials: () => ({ ...CREDENTIALS, apiKey: options.apiKey ?? CREDENTIALS.apiKey }),
 			now: options.now,
 			fetch: (async (url: string, init: any) => {
 				requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
@@ -218,6 +218,12 @@ test("a rejected key is not retried, is flagged, and is never echoed", async () 
 	assert.equal(result?.misconfigured, true);
 	assert.match(result!.reason, /HTTP 400/);
 	assert.doesNotMatch(result!.reason, /secret-key-123/);
+
+	// The cooldown keeps naming the cause, and a replaced key does not wait for it.
+	const cooling = await runStage([]);
+	assert.match(cooling.result!.reason, /cooling down after: HTTP 400/);
+	assert.equal(cooling.result?.misconfigured, true);
+	assert.equal((await runStage([reply(answers())], { apiKey: "new-key" })).result?.outcome, "allow");
 });
 
 test("rate limits honour the server delay; a spent daily quota waits longer", async () => {

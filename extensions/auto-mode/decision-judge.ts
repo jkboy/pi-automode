@@ -303,10 +303,13 @@ async function requestDecision(
   }
 }
 
-let unhealthyUntil = 0;
+/** The last failure, tied to the setup that caused it: a new key or address starts clean. */
+let unhealthy:
+  | { until: number; setup: string; reason: string; misconfigured: boolean }
+  | undefined;
 
 export function resetDecisionHealth(): void {
-  unhealthyUntil = 0;
+  unhealthy = undefined;
 }
 
 export type DecisionStageDeps = {
@@ -336,7 +339,10 @@ export async function runDecisionStage(
     durationMs: now() - started,
     ...(misconfigured ? { misconfigured } : {}),
   });
-  if (unhealthyUntil > started) return unavailable("cooling down after a failure");
+  const setup = JSON.stringify([credentials.baseUrl, credentials.apiKey, judge.model]);
+  if (unhealthy && unhealthy.setup === setup && unhealthy.until > started) {
+    return unavailable(`cooling down after: ${unhealthy.reason}`, unhealthy.misconfigured);
+  }
   if (action.length > MAX_DECISION_ACTION_CHARS) {
     return unavailable(`action exceeds ${MAX_DECISION_ACTION_CHARS} characters`);
   }
@@ -369,7 +375,7 @@ export async function runDecisionStage(
         deps.fetch ?? globalThis.fetch,
       );
       const verdict = judgeDecisionAnswers(data);
-      unhealthyUntil = 0;
+      unhealthy = undefined;
       return { ...verdict, model: judge.model, durationMs: now() - started };
     } catch (error) {
       if (ctx.signal?.aborted) return unavailable("cancelled");
@@ -384,6 +390,11 @@ export async function runDecisionStage(
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
     }
   }
-  unhealthyUntil = now() + failure.cooldownMs;
+  unhealthy = {
+    until: now() + failure.cooldownMs,
+    setup,
+    reason: failure.message,
+    misconfigured: failure.misconfigured,
+  };
   return unavailable(failure.message, failure.misconfigured);
 }
