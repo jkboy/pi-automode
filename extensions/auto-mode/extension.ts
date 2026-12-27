@@ -481,6 +481,20 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       loadedContext = loadedContextFromSystemPromptOptions(
         event.systemPromptOptions,
       );
+      // jkboy fork 2026-12-27: 写 system prompt section，不再返回 systemPrompt。
+      // 返回 systemPrompt 会让 pi SDK 进入 forceSystemPrompt 投影：每次请求把整段系统提示
+      // 重写成头部前缀；宿主声明里的待办/权限模式一变前缀就变，OpenAI GPT-6.2+ 会丢弃
+      // 此前全部 reasoning（prefix_mismatch），Anthropic 新模型 thinking 前缀校验会失败。
+      // sections 由 SDK 按 diff 追加成对话末尾的 system 补丁消息（需 pi-coding-agent >= 1.11）。
+      // AUTO_MODE_GUIDANCE 是常量，按 section 只在首次出现时写入一次。
+      // 旧 SDK（< 1.11）的 options 没有 sections 字段：回退旧写法，保证 pi CLI 换版本不丢 guidance。
+      const options = event.systemPromptOptions as {
+        sections?: Record<string, string>;
+      };
+      if (options.sections && typeof options.sections === "object") {
+        options.sections.auto_mode = AUTO_MODE_GUIDANCE;
+        return undefined;
+      }
       return { systemPrompt: `${event.systemPrompt}\n\n${AUTO_MODE_GUIDANCE}` };
     });
 
